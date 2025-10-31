@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>NASA NeoWs サンプル — 近傍小惑星一覧</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; padding: 24px; background:#f6f8fa; color:#111; }
+    header { display:flex; align-items:center; gap:16px; margin-bottom:18px; }
+    h1 { font-size:20px; margin:0; }
+    .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+    input[type="date"]{ padding:6px 8px; border-radius:6px; border:1px solid #ccc; background:#fff; }
+    button { padding:8px 12px; border-radius:8px; border:none; cursor:pointer; background:#2563eb; color:#fff; }
+    button:disabled{ opacity:0.6; cursor:default; }
+    table { width:100%; border-collapse:collapse; margin-top:14px; background:#fff; border-radius:8px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,0.08); }
+    th, td { padding:10px 12px; text-align:left; border-bottom:1px solid #eee; font-size:13px; }
+    th { background:#f3f4f6; font-weight:600; }
+    .danger { color:#b91c1c; font-weight:600; }
+    .small { font-size:12px; color:#555; }
+    .note { margin-top:10px; font-size:13px; color:#333; }
+    .link { color:#2563eb; text-decoration:none; }
+    .center { text-align:center; padding:18px; color:#666; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>NASA NeoWs — 近地球小天体（NEO）サンプル</h1>
+  </header>
+
+  <div class="controls" role="region" aria-label="controls">
+    <label>開始日: <input id="start" type="date"></label>
+    <label>終了日: <input id="end" type="date"></label>
+    <button id="fetchBtn">データ取得</button>
+    <button id="exportCsvBtn" disabled>CSVでエクスポート</button>
+  </div>
+
+  <div id="status" class="note"></div>
+
+  <div id="result">
+    <div class="center">ここに結果が表示されます</div>
+  </div>
+
+  <script>
+    // --- ユーザー提供 APIキー（そのまま貼られています） ---
+    const API_KEY = 'chqMTDmngWC4O5PZzmFUCwmad0K1sWgyWTUwQaoC';
+
+    // DOM
+    const startInput = document.getElementById('start');
+    const endInput = document.getElementById('end');
+    const fetchBtn = document.getElementById('fetchBtn');
+    const resultDiv = document.getElementById('result');
+    const statusDiv = document.getElementById('status');
+    const exportCsvBtn = document.getElementById('exportCsvBtn');
+
+    // 日付フォーマット YYYY-MM-DD
+    function formatDate(d) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2,'0');
+      const day = String(d.getDate()).padStart(2,'0');
+      return `${y}-${m}-${day}`;
+    }
+
+    // デフォルト: 今日 と 7日後（NASAのfeedは最大7日幅が推奨）
+    const today = new Date();
+    const sevenDaysLater = new Date();
+    sevenDaysLater.setDate(today.getDate() + 7);
+    startInput.value = formatDate(today);
+    endInput.value = formatDate(sevenDaysLater);
+
+    // CSVヘルパー
+    function arrayToCSV(rows) {
+      return rows.map(r => r.map(cell => {
+        if (cell == null) return '';
+        const s = String(cell).replace(/"/g, '""');
+        return /[",\n]/.test(s) ? `"${s}"` : s;
+      }).join(',')).join('\n');
+    }
+
+    // NEOデータ取得
+    async function fetchNeoFeed(startDate, endDate) {
+      // NASA NeoWs feed endpoint
+      const url = `https://api.nasa.gov/neo/rest/v1/feed?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}&api_key=${API_KEY}`;
+      statusDiv.textContent = 'データを取得中...';
+      fetchBtn.disabled = true;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(`HTTP ${res.status}: ${txt}`);
+        }
+        const data = await res.json();
+        return data;
+      } finally {
+        fetchBtn.disabled = false;
+      }
+    }
+
+    // 表示作成
+    function renderNeoTable(data) {
+      if (!data || !data.near_earth_objects) {
+        resultDiv.innerHTML = '<div class="center">データがありません</div>';
+        return;
+      }
+
+      // APIは日付キーごとに配列を返す -> 平坦化
+      const entries = [];
+      for (const [date, arr] of Object.entries(data.near_earth_objects)) {
+        for (const neo of arr) {
+          // 最新の接近情報（配列の最初）を参照（複数接近がある場合は個別表示することも可能）
+          const approach = neo.close_approach_data && neo.close_approach_data[0] ? neo.close_approach_data[0] : null;
+
+          entries.push({
+            name: neo.name,
+            id: neo.id,
+            hazardous: neo.is_potentially_hazardous_asteroid,
+            diameter_min_m: neo.estimated_diameter?.meters?.estimated_diameter_min ?? null,
+            diameter_max_m: neo.estimated_diameter?.meters?.estimated_diameter_max ?? null,
+            approach_date: approach?.close_approach_date_full ?? approach?.close_approach_date ?? date,
+            miss_distance_km: approach?.miss_distance?.kilometers ?? null,
+            relative_velocity_km_s: approach?.relative_velocity?.kilometers_per_second ?? null,
+            orbiting_body: approach?.orbiting_body ?? null,
+            nasa_jpl_url: neo.nasa_jpl_url ?? null
+          });
+        }
+      }
+
+      // テーブル作成
+      if (entries.length === 0) {
+        resultDiv.innerHTML = '<div class="center">該当データはありません。</div>';
+        return;
+      }
+
+      // enable CSV export
+      exportCsvBtn.disabled = false;
+      // store in a data- attribute for CSV
+      exportCsvBtn.dataset.csv = JSON.stringify(entries);
+
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      thead.innerHTML = `
+        <tr>
+          <th>名前</th>
+          <th>接近日</th>
+          <th>直径(m)</th>
+          <th>最接近距離(km)</th>
+          <th>相対速度(km/s)</th>
+          <th>危険性</th>
+          <th>詳細</th>
+        </tr>
+      `;
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      entries.sort((a,b) => new Date(a.approach_date) - new Date(b.approach_date));
+      for (const e of entries) {
+        const tr = document.createElement('tr');
+        const diam = (e.diameter_min_m && e.diameter_max_m) ? `${Number(e.diameter_min_m).toFixed(1)} - ${Number(e.diameter_max_m).toFixed(1)}` : 'N/A';
+        tr.innerHTML = `
+          <td><strong>${e.name}</strong><div class="small">ID: ${e.id}</div></td>
+          <td>${e.approach_date ?? 'N/A'}</td>
+          <td>${diam}</td>
+          <td>${e.miss_distance_km ? Number(e.miss_distance_km).toLocaleString() : 'N/A'}</td>
+          <td>${e.relative_velocity_km_s ? Number(e.relative_velocity_km_s).toFixed(3) : 'N/A'}</td>
+          <td class="${e.hazardous ? 'danger' : ''}">${e.hazardous ? '潜在的に危険' : '非危険'}</td>
+          <td>${e.nasa_jpl_url ? `<a class="link" href="${e.nasa_jpl_url}" target="_blank" rel="noopener">JPL詳細</a>` : '—'}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+
+      resultDiv.innerHTML = '';
+      resultDiv.appendChild(table);
+      statusDiv.textContent = `取得完了 — ${entries.length} 件`;
+    }
+
+    // ボタンクリック
+    fetchBtn.addEventListener('click', async () => {
+      const start = startInput.value;
+      const end = endInput.value;
+      if (!start || !end) {
+        alert('開始日と終了日を入力してください。');
+        return;
+      }
+      // NASA NeoWsのfeedは通常最大7日幅が推奨（APIによって制限されることがある）
+      const dStart = new Date(start);
+      const dEnd = new Date(end);
+      const diffDays = Math.round((dEnd - dStart) / (1000 * 60 * 60 * 24));
+      if (diffDays < 0) {
+        alert('終了日は開始日より後にしてください。');
+        return;
+      }
+      if (diffDays > 7) {
+        if (!confirm('7日より長い期間を指定しています。リクエストが失敗する場合があります。続行しますか？')) return;
+      }
+
+      try {
+        const data = await fetchNeoFeed(start, end);
+        renderNeoTable(data);
+      } catch (err) {
+        console.error(err);
+        statusDiv.textContent = `エラー: ${err.message}`;
+        resultDiv.innerHTML = `<div class="center">エラーが発生しました。コンソールを確認してください。</div>`;
+      }
+    });
+
+    // CSVエクスポート
+    exportCsvBtn.addEventListener('click', () => {
+      const entries = JSON.parse(exportCsvBtn.dataset.csv || '[]');
+      if (!entries.length) return alert('エクスポートするデータがありません。');
+      const rows = [
+        ['name','id','approach_date','diameter_min_m','diameter_max_m','miss_distance_km','relative_velocity_km_s','hazardous','nasa_jpl_url']
+      ];
+      for (const e of entries) {
+        rows.push([e.name,e.id,e.approach_date,e.diameter_min_m,e.diameter_max_m,e.miss_distance_km,e.relative_velocity_km_s,e.hazardous,e.nasa_jpl_url]);
+      }
+      const csv = arrayToCSV(rows);
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `neows_${startInput.value || 'start'}_${endInput.value || 'end'}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+
+    // 初回自動取得（オプション: ページを開いたらすぐに取得）
+    // fetchBtn.click();
+  </script>
+</body>
+</html>
